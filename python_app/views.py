@@ -9,7 +9,7 @@ import io
 import streamlit as st
 
 from .models import DraftPick, League, Player, Roster
-from .analytics import active_roster_players, assess_team_trade, backtest_projection_model, backtest_recommendation_model, build_contexts, calc_fppg, compute_projection_profiles, compute_projections, depth_profile, evaluate_trade, explain_trade, optimize_lineup, production_sustainability, projection_profile, trade_market_range, tradable_roster_players
+from .analytics import active_roster_players, assess_team_trade, backtest_projection_model, backtest_recommendation_model, build_contexts, calc_fppg, compute_projection_profiles, compute_projections, depth_profile, evaluate_trade, explain_trade, optimize_lineup, production_sustainability, projected_points, projection_profile, trade_market_range, trade_projection_downside, tradable_roster_players
 from .recommendations import Recommendation, generate_multi_step_paths, generate_sell_offers, generate_target_offers, generate_trade_ladders, recommendation_search_notes, timed_generate_recommendations
 from .draft import load_draft_snapshot
 from .providers import ProviderError
@@ -50,7 +50,7 @@ def _clear_trade_partner_assets() -> None:
         st.session_state.pop(key, None)
 
 
-TRADE_FINDER_CACHE_VERSION = 38
+TRADE_FINDER_CACHE_VERSION = 39
 
 RISK_PROFILE_COPY = {
     "Conservative": "Protects depth and market value; avoids meaningful overpays and fragile roster construction.",
@@ -206,16 +206,37 @@ def _deal_package(sends: list[str], receives: list[str]) -> None:
     )
 
 
+@st.dialog("Draft pick profile", width="medium")
+def _draft_pick_card(pick: DraftPick, league: League) -> None:
+    profile = pick_profile(pick, league)
+    team_names = {roster.team_id: roster.team_name for roster in league.rosters}
+    st.subheader(pick.label)
+    st.caption(f"Original team · {team_names.get(pick.original_owner, f'Team {pick.original_owner}')}")
+    if pick.current_owner != pick.original_owner:
+        st.caption(f"Current owner · {team_names.get(pick.current_owner, f'Team {pick.current_owner}')}")
+    metrics = [("Projected slot", profile.projection), ("Confidence", profile.confidence)]
+    if league.values_status == "live":
+        metrics.extend([
+            ("Estimated value", format_value(profile.adjusted_value)),
+            ("Value range", f"{format_value(profile.low)}–{format_value(profile.high)}"),
+        ])
+    _stat_grid(metrics)
+    st.write(f"**Draft class** · {profile.class_outlook}")
+    if profile.top_prospects:
+        st.write("**Prospects in this class** · " + ", ".join(profile.top_prospects))
+
+
 def _interactive_deal_package(
     send_players: tuple[Player, ...],
     receive_players: tuple[Player, ...],
     send_picks: tuple[DraftPick, ...],
     receive_picks: tuple[DraftPick, ...],
     key_prefix: str,
+    league: League,
 ) -> None:
     """Render a trade package whose player names open their evidence profile."""
     with st.container(key=f"trade_package_{key_prefix}"):
-        send, arrow, receive = st.columns([1, .14, 1], vertical_alignment="center")
+        send, receive = st.columns(2, gap="small")
         with send:
             st.caption("YOU SEND")
             for player in send_players:
@@ -227,11 +248,15 @@ def _interactive_deal_package(
                     on_click=_open_player_card,
                     args=(player.id, send_players, receive_players),
                 )
-            for pick in send_picks:
-                st.markdown(f"**{pick.label}**")
+            for index, pick in enumerate(send_picks):
+                if st.button(
+                    pick.label, icon=":material/confirmation_number:",
+                    key=f"dealplayer_send_{key_prefix}_pick_{index}",
+                    use_container_width=True, on_click=_close_player_card,
+                ):
+                    _draft_pick_card(pick, league)
             if not send_players and not send_picks:
                 st.caption("Nothing")
-        arrow.markdown('<div class="interactive-deal-arrow">⇄</div>', unsafe_allow_html=True)
         with receive:
             st.caption("YOU RECEIVE")
             for player in receive_players:
@@ -243,8 +268,13 @@ def _interactive_deal_package(
                     on_click=_open_player_card,
                     args=(player.id, send_players, receive_players),
                 )
-            for pick in receive_picks:
-                st.markdown(f"**{pick.label}**")
+            for index, pick in enumerate(receive_picks):
+                if st.button(
+                    pick.label, icon=":material/confirmation_number:",
+                    key=f"dealplayer_receive_{key_prefix}_pick_{index}",
+                    use_container_width=True, on_click=_close_player_card,
+                ):
+                    _draft_pick_card(pick, league)
             if not receive_players and not receive_picks:
                 st.caption("Nothing")
 
@@ -665,23 +695,25 @@ def home(league: League) -> None:
         st.warning("FantasyCalc values are temporarily unavailable. Players remain visible, but value analysis is disabled rather than estimated.")
     next_position = context.critical_positions[0] if context.critical_positions else biggest_need
     needs_insurance = context.resilience_score < 60 or bool(context.critical_positions)
-    next_action = plan.actions[0]
+    st.button(
+        ":material/compare_arrows: Check a trade you've been offered",
+        on_click=_navigate, args=("Moves", "Check offer"),
+        help="Enter both sides immediately—no recommendation search required.",
+    )
+    is_redraft = league.mode == "redraft"
     if needs_insurance:
-        brief_title = (
-            f"Your contender profile is healthy. Add playable {next_position} depth before paying for another starter."
-        )
+        brief_title = f"Start with waivers for playable {next_position} depth."
+    elif is_redraft:
+        brief_title = f"Look for a {next_position} who can improve your starting lineup this season."
     elif context.window in {"Win Now", "Competing"}:
-        brief_title = (
-            f"Your core is ready to compete. Pursue a {next_position} upgrade only when it improves the weekly lineup."
-        )
+        brief_title = f"Target a {next_position} upgrade that improves your weekly lineup."
     else:
-        brief_title = f"Strengthen {next_position} while preserving the assets that define your long-term window."
+        brief_title = f"Strengthen {next_position} while preserving your long-term core."
     _section("GM brief")
     st.markdown(
         '<div class="gm-brief">'
         f'<div class="gm-brief-kicker">{html.escape(plan.direction)}</div>'
-        f'<div class="gm-brief-title">{html.escape(brief_title)}</div>'
-        f'<div class="gm-brief-action"><strong>Next move</strong><span>{html.escape(next_action)}</span></div></div>',
+        f'<div class="gm-brief-title">{html.escape(brief_title)}</div></div>',
         unsafe_allow_html=True,
     )
     primary, secondary = st.columns([1.45, 1])
@@ -703,27 +735,41 @@ def home(league: League) -> None:
             f"Check {next_position} waivers", use_container_width=True,
             on_click=_navigate_filtered, args=("Moves", "Waivers", "waiver_position", next_position),
         )
-    st.button(
-        ":material/compare_arrows: Check a trade you've been offered",
-        use_container_width=True,
-        on_click=_navigate, args=("Moves", "Check offer"),
-        help="Enter both sides immediately—no recommendation search required.",
-    )
     with st.expander("See the full action plan"):
         for number, action in enumerate(plan.actions, 1):
             st.markdown(f"**{number}.** {action}")
-    if plan.protect or plan.shop:
+    if is_redraft or plan.protect or plan.shop:
+        protect_label = "Keep in your weekly plans" if is_redraft else "Core to protect"
+        protect_copy = "Prioritize these players when setting your lineup." if is_redraft else "Build around these foundational assets."
+        protect_players = plan.protect
+        if is_redraft:
+            starter_ids = {player.id for player in lineup.starters}
+            protect_players = tuple(player for player in protect_players if player.id in starter_ids)
+        shop_label = "Roster priority" if is_redraft else "Test the market"
+        shop_copy = (
+            "Look for an option you can use when a starter is out." if needs_insurance
+            else "Look for a player who can earn a starting spot."
+        ) if is_redraft else "Price-check these players; a move is optional."
         protect_chips = "".join(
-            f'<span class="player-chip">{html.escape(player.name)}</span>' for player in plan.protect
-        ) or '<span class="player-chip">No protected core identified</span>'
+            f'<span class="player-chip">{html.escape(player.name)}</span>' for player in protect_players
+        )
         shop_chips = "".join(
             f'<span class="player-chip">{html.escape(player.name)}</span>' for player in plan.shop
         ) or '<span class="player-chip">No urgent sell window</span>'
+        if is_redraft:
+            priority = f"{next_position} depth" if needs_insurance else f"{next_position} upgrade"
+            shop_chips = f'<span class="player-chip">{html.escape(priority)}</span>'
+        protect_panel = (
+            f'<div class="strategy-panel protect"><div class="strategy-label">{protect_label}</div>'
+            f'<div class="strategy-copy">{protect_copy}</div><div class="player-chips">{protect_chips}</div></div>'
+            if protect_chips else ""
+        )
         _section("Roster strategy")
         st.markdown(
             '<div class="strategy-grid">'
-            f'<div class="strategy-panel protect"><div class="strategy-label">Core to protect</div><div class="strategy-copy">Build around these foundational assets.</div><div class="player-chips">{protect_chips}</div></div>'
-            f'<div class="strategy-panel shop"><div class="strategy-label">Test the market</div><div class="strategy-copy">Price-check these players; a move is optional.</div><div class="player-chips">{shop_chips}</div></div>'
+            f'{protect_panel}'
+            f'<div class="strategy-panel shop"><div class="strategy-label">{shop_label}</div>'
+            f'<div class="strategy-copy">{shop_copy}</div><div class="player-chips">{shop_chips}</div></div>'
             '</div>',
             unsafe_allow_html=True,
         )
@@ -742,7 +788,7 @@ def home(league: League) -> None:
 
 
 def rosters(league: League) -> None:
-    _page_header("Team room", "Roster", "See who starts, where your depth lives, and how every asset is valued.")
+    _page_header("Team room", "Roster", "Review your projected starters, available backups, and injury coverage.")
     options = {_team_label(roster, league): roster for roster in league.rosters}
     scope = st.segmented_control("Roster scope", ["My team", "League team"], default="My team", label_visibility="collapsed")
     if scope == "My team":
@@ -751,36 +797,85 @@ def rosters(league: League) -> None:
         other_options = {label: roster for label, roster in options.items() if roster.team_id != league.my_team_id}
         selected = other_options[st.selectbox("Choose a team", other_options)]
     active_players = active_roster_players(selected)
-    resilience = depth_profile(active_players, league)
-    _stat_grid([
-        ("Players", len(selected.players)),
-        ("Future picks", len(selected.draft_picks)),
-        ("Total assets", format_value(selected.player_value + sum(pick_profile(pick, league).adjusted_value for pick in selected.draft_picks))),
-        ("Resilience", f"{resilience.score}/100"),
-    ])
-    if resilience.warnings:
-        st.warning(f"{resilience.label} depth · " + " · ".join(resilience.warnings))
-    with st.expander("Resilience by position"):
-        for position_name, score in resilience.position_scores:
-            status = "Critical" if position_name in resilience.critical_positions else "Covered"
-            st.write(f"**{position_name}** · {score}/100 · {status}")
-        st.caption(f"{resilience.playable_backups} playable backups · {resilience.injury_exposure} injured or questionable starters")
     lineup = optimize_lineup(active_players, league)
-    with st.expander(f"Best lineup · {lineup.projected_points:.1f} estimated PPG"):
-        for player in lineup.starters:
-            st.write(f"**{player.position}** · {player.name} · {player.team}")
-    _section("Player inventory")
-    position = st.pills("Filter by position", ["ALL", "QB", "RB", "WR", "TE"], default="ALL")
-    players = [player for player in selected.players if position == "ALL" or player.position == position]
-    for player in sorted(players, key=lambda item: item.value, reverse=True):
-        details, market, action = st.columns([5, 1.2, .8], vertical_alignment="center")
-        details.markdown(
-            f"**{player.name}**  \n{player.position} · {player.team} · Age {player.age or '—'}"
-            f"{f' · {player.injury_status.upper()}' if player.injury_status else ''} · {value_profile(player, league).tier}"
+    resilience = depth_profile(active_players, league, lineup)
+    is_dynasty = league.mode != "redraft"
+
+    reserve_groups = (
+        ("IR", selected.reserve_player_ids),
+        ("Taxi", selected.taxi_player_ids),
+    )
+    reserve = [
+        (label, player)
+        for label, ids in reserve_groups
+        for player in selected.players if player.id in ids
+    ]
+    tabs = ["Projected lineup", "Bench"]
+    if reserve:
+        tabs.append("IR & taxi" if selected.taxi_player_ids else "Injured reserve")
+    roster_view = st.segmented_control("Roster view", tabs, default=tabs[0], label_visibility="collapsed") or tabs[0]
+
+    if roster_view == "Projected lineup":
+        rows = lineup.slots
+        summary = f"{lineup.projected_points:.1f} total PPG"
+    elif roster_view == "Bench":
+        rows = tuple((player.position, player) for player in lineup.bench)
+        summary = f"{resilience.label} depth · {resilience.playable_backups} playable backups"
+    else:
+        rows = reserve
+        summary = f"{len(reserve)} {'player' if len(reserve) == 1 else 'players'}"
+
+    with st.container(key="roster_sheet"):
+        st.markdown(
+            f'<div class="roster-sheet-heading"><h2>{roster_view}</h2>'
+            f'<strong>{html.escape(summary)}</strong></div>',
+            unsafe_allow_html=True,
         )
-        _compact_value(market, "Market", format_value(player.value) if league.values_status == "live" else "—")
-        action.button(":material/person_search:", key=f"roster_player_{selected.team_id}_{player.id}", help=f"Open {player.name} profile", on_click=_open_player_card, args=(player.id,))
-    if selected.draft_picks:
+        if roster_view == "Bench":
+            for warning in resilience.warnings:
+                st.markdown(f'<div class="roster-warning">{html.escape(warning)}</div>', unsafe_allow_html=True)
+        if not rows:
+            st.caption("No starting slots are configured." if roster_view == tabs[0] else "No bench players.")
+        for index, (slot, player) in enumerate(rows):
+            with st.container(key=f"roster_row_{index}"):
+                slot_column, name, projection = st.columns([1, 4, 2])
+                slot_column.markdown(f'<span class="roster-slot">{html.escape(slot)}</span>', unsafe_allow_html=True)
+                if player is None:
+                    name.caption("Unfilled")
+                    projection.markdown('<div class="roster-ppg">—</div>', unsafe_allow_html=True)
+                    continue
+                name.button(
+                    player.name, key=f"roster_player_{selected.team_id}_{slot}_{player.id}",
+                    type="tertiary", on_click=_open_player_card, args=(player.id,),
+                )
+                position = player.position if slot != player.position else ""
+                metadata = " · ".join(part for part in (position, player.team, player.injury_status) if part)
+                if metadata:
+                    name.markdown(f'<div class="roster-player-meta">{html.escape(metadata)}</div>', unsafe_allow_html=True)
+                if roster_view in tabs[:2]:
+                    projection.markdown(
+                        f'<div class="roster-ppg"><strong>{projected_points(player, league):.1f}</strong> <span>PPG</span></div>',
+                        unsafe_allow_html=True,
+                    )
+                if is_dynasty and league.values_status == "live":
+                    projection.markdown(
+                        f'<div class="roster-ppg"><span>Market {format_value(player.value)}</span></div>',
+                        unsafe_allow_html=True,
+                    )
+
+    with st.expander("Roster details"):
+        metrics = [("Players", len(selected.players)), ("Resilience", f"{resilience.score}/100")]
+        if is_dynasty:
+            metrics.extend([
+                ("Future picks", len(selected.draft_picks)),
+                ("Total assets", format_value(selected.player_value + sum(
+                    pick_profile(pick, league).adjusted_value for pick in selected.draft_picks
+                )) if league.values_status == "live" else "—"),
+            ])
+        _stat_grid(metrics)
+        for position, score in resilience.position_scores:
+            st.caption(f"{position} resilience · {score}/100")
+    if is_dynasty and selected.draft_picks:
         with st.expander(f"Draft capital · {len(selected.draft_picks)} picks"):
             for pick in selected.draft_picks:
                 owner_note = "" if pick.original_owner == selected.team_id else f" · via Team {pick.original_owner}"
@@ -791,21 +886,54 @@ def rosters(league: League) -> None:
 
 
 def rankings(league: League) -> None:
-    _page_header("League landscape", "Competitive Outlook", "Season results and scoring set the race; roster strength, depth, age, and picks shape what comes next.")
+    _page_header("League", "Competitive Outlook", "Compare league standings, scoring ranks, and modeled playoff odds.")
     contexts = build_contexts(league)
-    view = st.segmented_control("Ranking lens", ["Competitive", "Assets"], default="Competitive", label_visibility="collapsed")
-    rank_field = "league_rank" if view == "Competitive" else "asset_rank"
-    ranked = sorted(league.rosters, key=lambda roster: getattr(contexts[roster.team_id], rank_field))
-    _section("League order")
-    _data_list([
-        (
-            f"#{getattr(contexts[roster.team_id], rank_field)} · {_team_label(roster, league)}",
-            f"{roster.owner_name} · {roster.record if roster.games_played else 'Preseason'} · PF #{contexts[roster.team_id].points_rank or '—'} · {contexts[roster.team_id].contender_confidence} · {str(contexts[roster.team_id].playoff_probability) + '% playoffs' if contexts[roster.team_id].playoff_probability is not None else 'No playoff model'} · {'Asset #' + str(contexts[roster.team_id].asset_rank) if view == 'Competitive' else 'Competitive #' + str(contexts[roster.team_id].league_rank)}",
-            contexts[roster.team_id].power_score if view == "Competitive" else (contexts[roster.team_id].asset_score if league.values_status == "live" else "—"),
-            "Outlook" if view == "Competitive" else "Asset score",
-        )
-        for rank, roster in enumerate(ranked, 1)
+    mine = contexts[league.my_team_id]
+
+    def rank_label(rank: int | None) -> str:
+        return f"#{rank}" if rank is not None else "—"
+
+    def playoff_label(odds: int | None) -> str:
+        return f"{odds}%" if odds is not None else "—"
+
+    _section(mine.roster.team_name)
+    _stat_grid([
+        ("Competitive rank", rank_label(mine.league_rank)),
+        ("Record rank", rank_label(mine.record_rank)),
+        ("Points rank", rank_label(mine.points_rank)),
+        ("Modeled playoff odds", playoff_label(mine.playoff_probability)),
     ])
+
+    lenses = ["Competitive", "Standings"]
+    if league.values_status == "live":
+        lenses.append("Assets")
+    view = st.segmented_control("Sort teams by", lenses, default=lenses[0]) or lenses[0]
+    rank_field = {"Competitive": "league_rank", "Standings": "record_rank", "Assets": "asset_rank"}[view]
+    ranked = sorted(contexts.values(), key=lambda context: getattr(context, rank_field) or float("inf"))
+    score_heading = "Asset score" if view == "Assets" else "Competitive score"
+    rows = []
+    for context in ranked:
+        roster = context.roster
+        is_mine = roster.team_id == league.my_team_id
+        score = context.asset_score if view == "Assets" else context.power_score
+        rows.append(
+            f'<tr{" class=league-own-row" if is_mine else ""}>'
+            f'<td>{rank_label(getattr(context, rank_field))}</td>'
+            f'<th scope="row">{html.escape(roster.team_name)}'
+            f'{"<small>My team</small>" if is_mine else f"<small>{html.escape(roster.owner_name)}</small>"}</th>'
+            f'<td>{html.escape(roster.record) if roster.games_played else "—"}</td>'
+            f'<td>{rank_label(context.points_rank)}</td>'
+            f'<td>{playoff_label(context.playoff_probability)}</td>'
+            f'<td>{score:.1f}</td></tr>'
+        )
+    st.markdown(
+        '<div class="league-board" tabindex="0" role="region" aria-label="League rankings">'
+        '<table><thead><tr><th scope="col">Rank</th><th scope="col">Team</th><th scope="col">Record</th>'
+        '<th scope="col">Points rank</th><th scope="col">Playoff odds</th>'
+        f'<th scope="col">{score_heading}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>',
+        unsafe_allow_html=True,
+    )
+    st.caption("Competitive rank uses the app’s team-strength score. Playoff odds are modeled estimates.")
 
 
 def values(league: League) -> None:
@@ -976,18 +1104,25 @@ def diagnostics(league: League) -> None:
 
 def recommendations(league: League) -> None:
     league = _calibrated_trade_league(league)
-    _page_header("Championship strategy", "Upgrade Center", "Build the best sequence of realistic trades—not just one isolated deal.")
+    _page_header("Championship strategy", "Upgrade Center", "Find trades that improve your lineup and compare what each one costs.")
     risk_profile = st.segmented_control(
         "Risk preference", ["Conservative", "Balanced", "Aggressive"], default="Balanced",
         help="Conservative protects depth; Aggressive prioritizes starter and playoff upside.",
     )
-    st.markdown(f'<div class="field-help">{html.escape(RISK_PROFILE_COPY[risk_profile])}</div>', unsafe_allow_html=True)
+    risk_profile = risk_profile or "Balanced"
     position = st.pills("Target position", ["ALL", "QB", "RB", "WR", "TE"], default="ALL", key="recommendation_position")
-    show_experimental = st.toggle(
-        "Show low-confidence experiments",
-        value=False,
-        help="Show D-grade packages and recommendations scoring below 55/100.",
-    )
+    with st.expander("Advanced search"):
+        show_experimental = st.toggle(
+            "Show low-confidence experiments",
+            value=False,
+            help="Show D-grade packages and recommendations scoring below 55/100.",
+        )
+        build_ladders = position == "ALL" and st.toggle(
+            "Build multi-step trade ladders",
+            value=False,
+            help="Optional second-stage search. Direct recommendations load without waiting for this additional work.",
+            key="build_trade_ladders",
+        )
     if league.trade_deadline_week is not None and league.current_week > league.trade_deadline_week and any(roster.games_played for roster in league.rosters):
         st.info(f"Your week {league.trade_deadline_week} trade deadline has passed. Trade Finder is paused so it does not present unavailable moves.")
         return
@@ -1003,12 +1138,6 @@ def recommendations(league: League) -> None:
         league, None if position == "ALL" else position, risk_profile, TRADE_FINDER_CACHE_VERSION,
     )
     trade_ladders: list[object] = []
-    build_ladders = position == "ALL" and st.toggle(
-        "Build multi-step trade ladders",
-        value=False,
-        help="Optional second-stage search. Direct recommendations load without waiting for this additional work.",
-        key="build_trade_ladders",
-    )
     if build_ladders:
         ladder_loading = st.empty()
         ladder_loading.markdown(
@@ -1094,16 +1223,18 @@ def recommendations(league: League) -> None:
         f"Points #{my_context.points_rank}" if my_context.points_rank is not None else None,
         f"Assets #{my_context.asset_rank}",
     ]))
-    st.markdown(f'<div class="insight"><strong>{html.escape(search_performance.team_diagnosis or "Team strategy")}</strong><br>{html.escape(rank_detail)}<br>{html.escape(risk_profile)} search · starter upside, playoff value, market cost, partner fit, and resilience are weighted together.</div>', unsafe_allow_html=True)
-    st.caption(f"Search profile: {search_performance.packages_evaluated} packages screened · {search_performance.full_evaluations} fully simulated · {search_performance.viable_candidates} viable before diversification · {search_performance.elapsed_ms:,} ms · cached until league data changes")
-    with st.expander("Recommendation funnel"):
+    with st.expander("Search details"):
+        st.write(f"**{search_performance.team_diagnosis or 'Team strategy'}**")
+        st.caption(rank_detail)
+        st.caption(f"Search profile: {search_performance.packages_evaluated} packages screened · {search_performance.full_evaluations} fully simulated · {search_performance.viable_candidates} viable before diversification · {search_performance.elapsed_ms:,} ms · cached until league data changes")
         if search_performance.rejection_counts:
             for reason, count in search_performance.rejection_counts:
                 st.write(f"**{count}** · {reason}")
         else:
             st.caption("No candidate rejection details were recorded.")
     if objective == "ALL" and build_ladders:
-        _render_multi_step_paths(trade_ladders, portfolio=True)
+        with st.expander(f"Multi-step trade ladders · {len(trade_ladders)}"):
+            _render_multi_step_paths(trade_ladders, portfolio=True)
     outgoing_assets = [
         (f"player:{player.id}", player.name)
         for idea in ideas for player in idea.send_players
@@ -1123,90 +1254,128 @@ def recommendations(league: League) -> None:
     every_visible_idea_rejected = bool(ideas) and all(rejected_by_final_review(idea) for idea in ideas)
     section_title = "Best available deals" if actionable else "Rejected by final review" if every_visible_idea_rejected else "Exploratory tradeoffs"
     _section(section_title)
-    for idea_index, idea in enumerate(ideas):
-        with st.container(border=True, key=f"recommendation_card_{idea_index}"):
-            is_actionable = idea in actionable_ideas
-            is_alternative = idea in alternative_ideas
-            championship_delta = None
-            if idea.evaluation.championship_probability_before is not None:
-                championship_delta = idea.evaluation.championship_probability_after - idea.evaluation.championship_probability_before
-            weak_exploratory = rejected_by_final_review(idea)
-            tier_label = (
-                idea.tier if is_actionable
-                else f"Alternative · {idea.tier}" if is_alternative
-                else "Not advised · exploratory" if weak_exploratory
-                else "Exploratory"
+    offer_labels = []
+    for index, offer in enumerate(ideas, 1):
+        received = [player.name for player in offer.receive_players] + [pick.label for pick in offer.receive_picks]
+        status = (
+            "Shortlisted" if offer in actionable_ideas else "Alternative" if offer in alternative_ideas
+            else "Not advised" if rejected_by_final_review(offer) else "Exploratory"
+        )
+        offer_labels.append(f"{index}. {', '.join(received) or offer.partner.team_name} · {status}")
+
+    if not ideas:
+        return
+    picker_key = f"upgrade_offer_{hash((league.id, league.imported_at, risk_profile, position, objective, tuple(offer_labels)))}"
+    current = st.session_state.get(picker_key, 0)
+
+    def select_offer(index: int) -> None:
+        _close_player_card()
+        st.session_state[picker_key] = index
+
+    if len(ideas) > 1:
+        current = st.segmented_control(
+            "Trade offer", range(len(ideas)), default=0, format_func=lambda index: str(index + 1),
+            key=picker_key, on_change=_close_player_card,
+        ) or 0
+        st.caption(offer_labels[current])
+        previous, next_offer = st.columns(2)
+        previous.button("Previous trade", icon=":material/chevron_left:", disabled=current == 0,
+                        on_click=select_offer, args=(current - 1,), use_container_width=True)
+        next_offer.button("Next trade", icon=":material/chevron_right:", disabled=current == len(ideas) - 1,
+                          on_click=select_offer, args=(current + 1,), use_container_width=True)
+    idea_index, idea = current, ideas[current]
+    with st.container(border=True, key=f"recommendation_card_{idea_index}"):
+        is_actionable = idea in actionable_ideas
+        is_alternative = idea in alternative_ideas
+        championship_delta = None
+        if idea.evaluation.championship_probability_before is not None:
+            championship_delta = idea.evaluation.championship_probability_after - idea.evaluation.championship_probability_before
+        weak_exploratory = rejected_by_final_review(idea)
+        tier_label = (
+            idea.tier if is_actionable
+            else f"Alternative · {idea.tier}" if is_alternative
+            else "Not advised · exploratory" if weak_exploratory
+            else "Exploratory"
+        )
+        tier_kind = "accent" if is_actionable else "neutral" if is_alternative else "danger" if weak_exploratory else "warning"
+        evidence_kind = "accent" if idea.confidence == "A" else "neutral" if idea.confidence == "B" else "warning" if idea.confidence == "C" else "danger"
+        _badges([(tier_label, tier_kind), (f"Evidence {idea.confidence}", evidence_kind), (idea.objective, "neutral")])
+        heading, score = st.columns([3, 1])
+        with heading:
+            _asset_heading(idea.partner.team_name, idea.reason)
+        quality_label = "Strong idea" if idea.score >= 75 else "Good idea" if idea.score >= 60 else "Review carefully" if idea.score >= 50 else "Weak idea"
+        if weak_exploratory:
+            _compact_value(score, "Final review", "PASS")
+        else:
+            _compact_value(score, quality_label, f"{idea.score}/100")
+        sends = [player.name for player in idea.send_players] + [pick.label for pick in idea.send_picks]
+        receives = [player.name for player in idea.receive_players] + [pick.label for pick in idea.receive_picks]
+        package_key = f"finder_{idea.partner.team_id}_{idea.objective}_{'_'.join(player.id for player in idea.send_players)}_{'_'.join(player.id for player in idea.receive_players)}"
+        _interactive_deal_package(
+            idea.send_players, idea.receive_players, idea.send_picks, idea.receive_picks, package_key, league,
+        )
+        playoff_gain = idea.evaluation.lineup_a.playoff_points_gained
+        remaining_gain = idea.evaluation.lineup_a.remaining_season_points_gained
+        fairness = idea.evaluation.fairness
+        market_balance = balance_label(fairness)
+        partner_fit = "Strong" if idea.evaluation.acceptance_score >= 65 else "Neutral" if idea.evaluation.acceptance_score >= 48 else "Difficult"
+        score_range = f"{idea.score_low}–{idea.score_high}" if idea.score_high else str(idea.score)
+        team_case = "High upside" if idea.team_value_score >= 80 else "Moderate upside" if idea.team_value_score >= 62 else "Limited upside"
+        market_case = "Favorable cost" if fairness >= 8 else "Expensive cost" if fairness <= -8 else "Near-neutral cost"
+        feasibility = "Strong" if idea.evaluation.acceptance_score >= 65 else "Workable" if idea.evaluation.acceptance_score >= 48 else "Difficult"
+        if weak_exploratory:
+            failure_reasons = []
+            if championship_delta is not None and championship_delta <= -5:
+                failure_reasons.append("the season-outcome scenario moves backward")
+            if idea.evaluation.acceptance_score < 40:
+                failure_reasons.append("the partner fit is unlikely to support the offer")
+            if idea.score < 55:
+                failure_reasons.append("the evidence-adjusted case is too weak")
+            verdict_reason = "; ".join(failure_reasons) or "the final quality gates did not clear"
+            st.markdown(
+                f'<div class="final-verdict"><strong>Pass on this version</strong><span>{html.escape(verdict_reason.capitalize())}.</span></div>',
+                unsafe_allow_html=True,
             )
-            tier_kind = "accent" if is_actionable else "neutral" if is_alternative else "danger" if weak_exploratory else "warning"
-            evidence_kind = "accent" if idea.confidence == "A" else "neutral" if idea.confidence == "B" else "warning" if idea.confidence == "C" else "danger"
-            _badges([(tier_label, tier_kind), (f"Evidence {idea.confidence}", evidence_kind), (idea.objective, "neutral")])
-            heading, score = st.columns([3, 1])
-            with heading:
-                _asset_heading(idea.partner.team_name, idea.reason)
-            quality_label = "Strong idea" if idea.score >= 75 else "Good idea" if idea.score >= 60 else "Review carefully" if idea.score >= 50 else "Weak idea"
-            if weak_exploratory:
-                _compact_value(score, "Final review", "PASS")
-            else:
-                _compact_value(score, quality_label, f"{idea.score}/100")
-            sends = [player.name for player in idea.send_players] + [pick.label for pick in idea.send_picks]
-            receives = [player.name for player in idea.receive_players] + [pick.label for pick in idea.receive_picks]
-            package_key = f"finder_{idea.partner.team_id}_{idea.objective}_{'_'.join(player.id for player in idea.send_players)}_{'_'.join(player.id for player in idea.receive_players)}"
-            _interactive_deal_package(
-                idea.send_players, idea.receive_players, idea.send_picks, idea.receive_picks, package_key,
-            )
-            st.caption(
-                f"Package · Send {', '.join(sends) or 'nothing'} ⇄ Receive {', '.join(receives) or 'nothing'}"
-            )
-            playoff_gain = idea.evaluation.lineup_a.playoff_points_gained
-            remaining_gain = idea.evaluation.lineup_a.remaining_season_points_gained
-            fairness = idea.evaluation.fairness
-            market_balance = balance_label(fairness)
-            partner_fit = "Strong" if idea.evaluation.acceptance_score >= 65 else "Neutral" if idea.evaluation.acceptance_score >= 48 else "Difficult"
-            score_range = f"{idea.score_low}–{idea.score_high}" if idea.score_high else str(idea.score)
-            team_case = "High upside" if idea.team_value_score >= 80 else "Moderate upside" if idea.team_value_score >= 62 else "Limited upside"
-            market_case = "Favorable cost" if fairness >= 8 else "Expensive cost" if fairness <= -8 else "Near-neutral cost"
-            feasibility = "Strong" if idea.evaluation.acceptance_score >= 65 else "Workable" if idea.evaluation.acceptance_score >= 48 else "Difficult"
-            if weak_exploratory:
-                failure_reasons = []
-                if championship_delta is not None and championship_delta <= -5:
-                    failure_reasons.append("the season-outcome scenario moves backward")
-                if idea.evaluation.acceptance_score < 40:
-                    failure_reasons.append("the partner fit is unlikely to support the offer")
-                if idea.score < 55:
-                    failure_reasons.append("the evidence-adjusted case is too weak")
-                verdict_reason = "; ".join(failure_reasons) or "the final quality gates did not clear"
-                st.markdown(
-                    f'<div class="final-verdict"><strong>Pass on this version</strong><span>{html.escape(verdict_reason.capitalize())}.</span></div>',
-                    unsafe_allow_html=True,
-                )
-            _decision_strip([
-                ("Team impact", team_case),
-                ("Deal feasibility", feasibility),
-                ("Market cost", market_case),
-            ], muted=weak_exploratory)
-            _stat_grid([
-                ("This week", f"{idea.evaluation.lineup_a.points_gained:+.1f} PPG"),
-                ("ROS weekly average", f"{remaining_gain:+.1f} PPG" if remaining_gain is not None else "Unavailable"),
-                ("Playoff weekly average", f"{playoff_gain:+.1f} PPG" if playoff_gain is not None else "Unavailable"),
-            ])
-            st.caption(
-                f"Deal context · {market_balance} market · {partner_fit.lower()} partner fit · "
-                f"{idea.evaluation.lineup_a.depth_change:+.0f} depth · {score_range} confidence"
-            )
-            impact = idea.evaluation.lineup_a
-            received_names = {player.name for player in idea.receive_players}
-            incoming_starters = [name for name in impact.new_starters if name in received_names]
-            starter_notes = []
-            if incoming_starters:
-                starter_notes.append("Incoming starter: " + ", ".join(incoming_starters))
-            if impact.outgoing_starters:
-                starter_notes.append("Sent-away starter: " + ", ".join(impact.outgoing_starters))
-            if impact.internal_replacements:
-                starter_notes.append("Replacement entering lineup: " + ", ".join(impact.internal_replacements))
-            if impact.displaced_starters:
-                starter_notes.append("Moves to bench: " + ", ".join(impact.displaced_starters))
-            if starter_notes:
-                st.caption("Lineup · " + " · ".join(starter_notes))
+        _stat_grid([
+            ("This week", f"{idea.evaluation.lineup_a.points_gained:+.1f} PPG"),
+            ("ROS weekly average", f"{remaining_gain:+.1f} PPG" if remaining_gain is not None else "Unavailable"),
+            ("Playoff weekly average", f"{playoff_gain:+.1f} PPG" if playoff_gain is not None else "Unavailable"),
+        ])
+        downside_key = (
+            "trade-projection-downside", league.id, league.imported_at, league.current_week, my_team.team_id,
+            tuple(player.id for player in idea.send_players), tuple(player.id for player in idea.receive_players),
+        )
+        (downside, capped_players), _ = _shared_generation_cache(
+            downside_key,
+            lambda: trade_projection_downside(my_team, list(idea.send_players), list(idea.receive_players), league),
+        )
+        if downside is not None:
+            horizons = [
+                ("This week", idea.evaluation.lineup_a.points_gained, downside.points_gained),
+                ("Rest of season", remaining_gain, downside.remaining_season_points_gained),
+                ("Playoffs", playoff_gain, downside.playoff_points_gained),
+            ]
+            flips = [label for label, base, lower in horizons if base is not None and lower is not None and base > 0 >= lower]
+            if flips:
+                names = ", ".join(name for name, _ in capped_players)
+                st.warning(f"Projection-sensitive · {', '.join(flips)} gain disappears with lower scoring from {names}.")
+            with st.expander("Projection downside"):
+                st.table([
+                    {"Lineup horizon": label, "Base": f"{base:+.1f} PPG", "Downside": f"{lower:+.1f} PPG"}
+                    for label, base, lower in horizons if base is not None and lower is not None
+                ])
+                st.caption("Incoming projections are capped at the lower of season and last-three-game scoring averages, then the lineup is reoptimized.")
+                st.caption("Caps applied · " + " · ".join(f"{name} {cap:.1f} PPG" for name, cap in capped_players))
+        else:
+            with st.expander("Projection downside"):
+                st.caption("No projections were lowered. The check needs at least three logged games and a projection above the scoring cap.")
+        if idea.cautions:
+            _risk_callout(idea.cautions[0], len(idea.cautions) - 1)
+        elif idea.evaluation.lineup_a.depth_change < 0:
+            _risk_callout("The move reduces roster resilience.")
+        else:
+            _risk_callout("Projections and player availability can change before kickoff.")
+        with st.expander("Before and after roster impact"):
             if idea.evaluation.championship_probability_before is not None:
                 title_delta = championship_delta or 0
                 playoff_delta = idea.evaluation.playoff_probability_after - idea.evaluation.playoff_probability_before
@@ -1222,56 +1391,59 @@ def recommendations(league: League) -> None:
                     f"Outlook · {playoff_text} · title {idea.evaluation.championship_probability_before:.0f}% → "
                     f"{idea.evaluation.championship_probability_after:.0f}% · {scenario_label} · directional"
                 )
-            if idea.cautions:
-                _risk_callout(idea.cautions[0], len(idea.cautions) - 1)
-            elif idea.evaluation.lineup_a.depth_change < 0:
-                _risk_callout("The move reduces roster resilience.")
-            else:
-                _risk_callout("Projections and player availability can change before kickoff.")
-            with st.expander("Before and after roster impact"):
-                impact = idea.evaluation.lineup_a
-                st.write(f"**New starters:** {', '.join(impact.new_starters) or 'No change'}")
-                st.write(f"**Outgoing starters:** {', '.join(impact.outgoing_starters) or 'None'}")
-                st.write(f"**Internal replacements:** {', '.join(impact.internal_replacements) or 'None needed'}")
-                st.write(f"**Displaced to bench:** {', '.join(impact.displaced_starters) or 'None'}")
-                st.write(f"**Depth change:** {impact.depth_change:+.1f}")
-                if impact.coverage_warnings:
-                    st.warning("Coverage after trade: " + "; ".join(impact.coverage_warnings))
-            with st.expander("Evidence and cautions"):
-                st.markdown(f"**Evidence grade {idea.confidence}**")
-                for item in idea.confidence_reasons:
-                    st.write(f"• {item}")
-                st.markdown("**Score breakdown**")
-                for label, contribution in idea.score_breakdown:
-                    st.write(f"{label}: {contribution:+.1f}")
-                st.markdown("**Evidence**")
-                for item in idea.evidence:
-                    st.write(f"✓ {item}")
-                for item in idea.cautions:
-                    st.write(f"! {item}")
-                if not idea.cautions:
-                    st.caption("No additional quality-gate cautions were triggered.")
-            simulator_label = "Stress-test in Trade Simulator" if weak_exploratory else "Open in Trade Simulator"
-            st.button(
-                simulator_label,
-                type="primary" if is_actionable else "secondary",
-                key=f"open-{idea.partner.team_id}-{sends}-{receives}",
-                use_container_width=True,
-                on_click=_load_recommendation,
-                args=(idea,),
+            impact = idea.evaluation.lineup_a
+            st.write(f"**New starters:** {', '.join(impact.new_starters) or 'No change'}")
+            st.write(f"**Outgoing starters:** {', '.join(impact.outgoing_starters) or 'None'}")
+            st.write(f"**Internal replacements:** {', '.join(impact.internal_replacements) or 'None needed'}")
+            st.write(f"**Displaced to bench:** {', '.join(impact.displaced_starters) or 'None'}")
+            st.write(f"**Depth change:** {impact.depth_change:+.1f}")
+            if impact.coverage_warnings:
+                st.warning("Coverage after trade: " + "; ".join(impact.coverage_warnings))
+        with st.expander("Evidence and cautions"):
+            _decision_strip([
+                ("Team impact", team_case),
+                ("Deal feasibility", feasibility),
+                ("Market cost", market_case),
+            ], muted=weak_exploratory)
+            st.caption(
+                f"Deal context · {market_balance} market · {partner_fit.lower()} partner fit · "
+                f"{idea.evaluation.lineup_a.depth_change:+.0f} depth · {score_range} confidence"
             )
-            if st.button("Save to journal", key=f"save-idea-{idea.partner.team_id}-{sends}-{receives}", use_container_width=True):
-                decision = trade_snapshot(
-                    league, my_team, idea.partner, idea.send_players, idea.receive_players,
-                    idea.send_picks, idea.receive_picks, idea.evaluation, my_context,
-                    source="trade_finder", confidence=idea.confidence, score=idea.score,
-                    score_breakdown=idea.score_breakdown,
-                )
-                try:
-                    save_decision(current_user_id(), decision)
-                    st.success("Recommendation saved with its model snapshot.")
-                except StorageError as exc:
-                    st.error(str(exc))
+            st.markdown(f"**Evidence grade {idea.confidence}**")
+            for item in idea.confidence_reasons:
+                st.write(f"• {item}")
+            st.markdown("**Score breakdown**")
+            for label, contribution in idea.score_breakdown:
+                st.write(f"{label}: {contribution:+.1f}")
+            st.markdown("**Evidence**")
+            for item in idea.evidence:
+                st.write(f"✓ {item}")
+            for item in idea.cautions:
+                st.write(f"! {item}")
+            if not idea.cautions:
+                st.caption("No additional quality-gate cautions were triggered.")
+        simulator_label = "Stress-test in Trade Simulator" if weak_exploratory else "Open in Trade Simulator"
+        simulator, journal = st.columns([3, 2])
+        simulator.button(
+            simulator_label,
+            type="primary" if is_actionable else "secondary",
+            key=f"open-{idea.partner.team_id}-{sends}-{receives}",
+            use_container_width=True,
+            on_click=_load_recommendation,
+            args=(idea,),
+        )
+        if journal.button("Save to journal", key=f"save-idea-{idea.partner.team_id}-{sends}-{receives}", use_container_width=True):
+            decision = trade_snapshot(
+                league, my_team, idea.partner, idea.send_players, idea.receive_players,
+                idea.send_picks, idea.receive_picks, idea.evaluation, my_context,
+                source="trade_finder", confidence=idea.confidence, score=idea.score,
+                score_breakdown=idea.score_breakdown,
+            )
+            try:
+                save_decision(current_user_id(), decision)
+                st.success("Recommendation saved with its model snapshot.")
+            except StorageError as exc:
+                st.error(str(exc))
     _render_player_card_if_open(league)
 
 
@@ -1377,7 +1549,7 @@ def _sell_seeker(league: League, my_team: Roster, risk_profile: str) -> None:
             receives = [asset.name for asset in idea.receive_players] + [pick.label for pick in idea.receive_picks]
             _interactive_deal_package(
                 idea.send_players, idea.receive_players, idea.send_picks, idea.receive_picks,
-                f"seller_{player.id}_{index}",
+                f"seller_{player.id}_{index}", league,
             )
             if not endorsed:
                 _final_verdict(review_reason)
@@ -1498,7 +1670,7 @@ def player_seeker(league: League) -> None:
             receives = [player.name for player in idea.receive_players] + [pick.label for pick in idea.receive_picks]
             _interactive_deal_package(
                 idea.send_players, idea.receive_players, idea.send_picks, idea.receive_picks,
-                f"seeker_{target.id}_{index}",
+                f"seeker_{target.id}_{index}", league,
             )
             result = idea.evaluation
             if not endorsed:

@@ -22,6 +22,7 @@ class Lineup:
     starters: tuple[Player, ...]
     bench: tuple[Player, ...]
     projected_points: float
+    slots: tuple[tuple[str, Player | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class TradeResult:
     championship_probability_after: float | None = None
     partner_urgency_penalty: int = 0
     partner_urgency_reason: str | None = None
+    partner_replacement_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -630,14 +632,14 @@ def optimize_lineup(players: tuple[Player, ...] | list[Player], league: League) 
         graph[right].append(backward)
         return forward
 
-    assignment_edges: list[tuple[int, list[float | int]]] = []
+    assignment_edges: list[tuple[int, int, list[float | int]]] = []
     for player_index, player in enumerate(available):
         player_node = player_offset + player_index
         add_edge(source, player_node, 1, 0.0)
         for slot_index, slot in enumerate(slots):
             if player.position in eligibility[slot]:
                 edge = add_edge(player_node, slot_offset + slot_index, 1, -player_points[player.id])
-                assignment_edges.append((player_index, edge))
+                assignment_edges.append((player_index, slot_index, edge))
     for slot_index in range(slot_count):
         add_edge(slot_offset + slot_index, sink, 1, 0.0)
 
@@ -674,12 +676,18 @@ def optimize_lineup(players: tuple[Player, ...] | list[Player], league: League) 
             graph[node][reverse_index][2] = int(graph[node][reverse_index][2]) + 1
             node = prior
 
-    starter_indices = tuple(sorted({player_index for player_index, edge in assignment_edges if int(edge[2]) == 0}))
-    starter_set = set(starter_indices)
+    assigned_players = {
+        slot_index: player_index for player_index, slot_index, edge in assignment_edges if int(edge[2]) == 0
+    }
+    starter_set = set(assigned_players.values())
     starters = tuple(player for index, player in enumerate(available) if index in starter_set)
     bench = tuple(player for index, player in enumerate(available) if index not in starter_set)
     total = round(sum(player_points[player.id] for player in starters), 1)
-    result = Lineup(starters, bench, total)
+    slot_assignments = tuple(
+        (slot, available[assigned_players[index]] if index in assigned_players else None)
+        for index, slot in enumerate(slots)
+    )
+    result = Lineup(starters, bench, total, slot_assignments)
     if len(_LINEUP_CACHE) >= 4096:
         # FIFO is sufficient: entries are naturally grouped by a league import
         # and old imports become cold as soon as the user refreshes.
@@ -860,6 +868,43 @@ def lineup_impact(
         tuple(introduced_coverage),
         tuple(existing_coverage),
     )
+
+
+def trade_projection_downside(
+    roster: Roster, given: list[Player], received: list[Player], league: League,
+) -> tuple[LineupImpact | None, tuple[tuple[str, float], ...]]:
+    """Reoptimize the trade with incoming projections capped by observed scoring."""
+    history = sorted(league.weekly_player_stats.items())
+    caps = {}
+    for player in received:
+        scores = [
+            score_stats(stats[player.id], league.scoring_settings, player.position)
+            for week, stats in history if week <= league.current_week and player.id in stats
+        ]
+        if len(scores) >= 3:
+            caps[player.id] = max(0.0, min(sum(scores) / len(scores), sum(scores[-3:]) / 3))
+
+    applied = set()
+
+    def cap_points(points: dict[str, float]) -> dict[str, float]:
+        adjusted = points.copy()
+        for player_id, cap in caps.items():
+            if points.get(player_id, 0) > cap:
+                applied.add(player_id)
+                # A literal zero would make projected_points use its missing-data fallback.
+                adjusted[player_id] = max(cap, 0.001)
+        return adjusted
+
+    current = cap_points(league.weekly_points)
+    regular = {week: cap_points(points) for week, points in league.regular_season_weekly_points.items()}
+    playoffs = {week: cap_points(points) for week, points in league.playoff_weekly_points.items()}
+    if not applied:
+        return None, ()
+    scenario = replace(
+        league, weekly_points=current, regular_season_weekly_points=regular, playoff_weekly_points=playoffs,
+    )
+    impact = lineup_impact(roster, given, received, scenario)
+    return impact, tuple((player.name, caps[player.id]) for player in received if player.id in applied)
 
 
 def package_value(players: list[Player], picks: list[DraftPick] | None = None, league: League | None = None) -> float:
@@ -1367,9 +1412,9 @@ def evaluate_trade(
     )
     partner_chasing = (
         team_b.games_played >= 4
-        and team_b.win_percentage < .55
         and context_b.window in {"Win Now", "Competing"}
-        and (partner_playoff_odds is None or 15 <= partner_playoff_odds < 90)
+        and (partner_playoff_odds is None or 0 < partner_playoff_odds < 90)
+        and (team_b.win_percentage < .55 or (partner_playoff_odds is not None and partner_playoff_odds < 25))
         and league.current_week >= 5
         and league.current_week <= league.regular_season_end
     )
@@ -1405,7 +1450,26 @@ def evaluate_trade(
                 f"partner loses {abs(impact_b.remaining_season_points_gained):.1f} weekly PPG over the remaining season"
             )
     urgency_penalty = min(28, urgency_penalty)
-    base_acceptance = max(0, min(100, 50 + opponent_market_edge + opponent_fit_edge * 2 + opponent_lineup * 2 + activity_bonus + preference_bonus - urgency_penalty))
+    replacement_penalty = 0
+    replacement_reason = None
+    if league.mode == "dynasty" and impact_b.points_gained <= -4:
+        moved_ids = {player.id for player in b_gives}
+        remaining_players = tuple(player for player in active_roster_players(team_b) if player.id not in moved_ids) + tuple(a_gives)
+        young_starter_age = {"QB": 28, "RB": 24, "WR": 26, "TE": 26}
+        unreplaced = [
+            player.name for player in b_gives
+            if player.name in impact_b.outgoing_starters
+            and 0 < player.age <= young_starter_age.get(player.position, 0)
+            and projected_points(player, league) >= 8
+            and not any(
+                replacement.position == player.position and projected_points(replacement, league) >= 4
+                for replacement in remaining_players
+            )
+        ]
+        if unreplaced:
+            replacement_penalty = min(14, round(abs(impact_b.points_gained)))
+            replacement_reason = "The partner gives up young starting production without playable cover: " + ", ".join(unreplaced) + "."
+    base_acceptance = max(0, min(100, 50 + opponent_market_edge + opponent_fit_edge * 2 + opponent_lineup * 2 + activity_bonus + preference_bonus - urgency_penalty - replacement_penalty))
     acceptance = calibrate_partner_probability(
         base_acceptance,
         resolved=journal_resolved,
@@ -1427,6 +1491,7 @@ def evaluate_trade(
         result,
         partner_urgency_penalty=urgency_penalty,
         partner_urgency_reason="; ".join(urgency_reasons) if urgency_reasons else None,
+        partner_replacement_reason=replacement_reason,
     )
 
 
@@ -1492,6 +1557,8 @@ def explain_trade(
 
     if result.partner_urgency_reason:
         risk = "The other manager is under standings pressure, and " + result.partner_urgency_reason + "."
+    elif result.partner_replacement_reason:
+        risk = result.partner_replacement_reason
     elif impact.coverage_warnings:
         risk = impact.coverage_warnings[0]
     elif impact.depth_change < 0:

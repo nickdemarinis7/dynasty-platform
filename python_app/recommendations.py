@@ -977,6 +977,8 @@ def _evidence(result: TradeResult, league: League, context: TeamContext, partner
         cautions.append("Weekly projections are unavailable; lineup impact uses scored season averages.")
     if result.partner_urgency_reason:
         cautions.append("Partner urgency warning: " + result.partner_urgency_reason.capitalize() + ".")
+    if result.partner_replacement_reason:
+        cautions.append(result.partner_replacement_reason)
     if (
         result.championship_probability_before is not None
         and abs(result.championship_probability_after - result.championship_probability_before) >= 5

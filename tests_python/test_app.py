@@ -1,8 +1,10 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+from python_app.analytics import optimize_lineup
 from python_app.models import League, Player, Roster
 
 
@@ -36,6 +38,57 @@ def _connected_league() -> League:
 
 
 class StreamlitSmokeTests(unittest.TestCase):
+    def test_roster_shows_actual_flex_slot(self) -> None:
+        league = _connected_league()
+        mine, other = league.rosters
+        flex = Player("rb3", "Flex Running Back", "RB", "AAA", 25, 22)
+        mine = replace(mine, players=mine.players + (flex,))
+        league = replace(
+            league, rosters=(mine, other), roster_slots=league.roster_slots + (("FLEX", 1),),
+            weekly_points={**league.weekly_points, flex.id: 8.0},
+        )
+        lineup = optimize_lineup(mine.players, league)
+        self.assertEqual(dict(lineup.slots)["FLEX"], flex)
+        self.assertEqual(lineup.projected_points, 48.0)
+
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "streamlit_app.py"))
+        app.session_state["_app_state_schema_version"] = 17
+        app.session_state["league"] = league
+        app.session_state["username"] = "me"
+        app.session_state["area"] = "Plan"
+        app.session_state["view"] = "Roster"
+        app.run(timeout=15)
+
+        self.assertFalse(app.exception)
+        self.assertTrue(any('>FLEX</span>' in item.value for item in app.markdown))
+        self.assertIn(flex.name, [button.label for button in app.button])
+
+    def test_redraft_home_gives_waiver_guidance_and_opens_offer_directly(self) -> None:
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "streamlit_app.py"))
+        league = _connected_league()
+        mine, other = league.rosters
+        app.session_state["_app_state_schema_version"] = 17
+        app.session_state["league"] = replace(
+            league, rosters=(replace(mine, wins=1, losses=7, points_for=700), other),
+        )
+        app.session_state["username"] = "me"
+        app.run(timeout=15)
+
+        self.assertFalse(app.exception)
+        home_copy = "\n".join(item.value for item in app.markdown)
+        self.assertIn("Playoff chase", home_copy)
+        self.assertIn("Start with waivers for playable", home_copy)
+        self.assertIn("Keep in your weekly plans", home_copy)
+        self.assertIn("Roster priority", home_copy)
+        self.assertNotIn("Your contender profile is healthy", home_copy)
+        self.assertNotIn("No urgent sell window", home_copy)
+
+        offer = next(button for button in app.button if "Check a trade you've been offered" in button.label)
+        offer.click().run(timeout=15)
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["area"], "Moves")
+        self.assertEqual(app.session_state["view"], "Check offer")
+
     def test_disconnected_app_renders_without_exceptions(self) -> None:
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "streamlit_app.py"))
         app.run(timeout=10)

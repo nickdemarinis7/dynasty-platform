@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from python_app.analytics import active_roster_players, assess_team_trade, build_contexts, evaluate_trade, explain_trade, lineup_impact, package_value, projected_points, replacement_player_value, trade_market_range
+from python_app.analytics import active_roster_players, assess_team_trade, build_contexts, evaluate_trade, explain_trade, lineup_impact, package_value, projected_points, replacement_player_value, trade_market_range, trade_projection_downside
 from python_app.counteroffers import generate_counteroffers
 from python_app.models import DraftPick, League, Player, Roster
 from python_app.recommendations import Recommendation, _apply_recommendation, _buy_objective, _combined_role_risk, _confidence, _depth_score, _evidence_adjusted_score, _hard_gate_reason, _is_roster_rebalance, _passes_final_review_value, _passes_qb_asset_safety, _passes_review_gates, _pick_return_packages, _qb_role_risk, _rebalance_packages, _recommendation_tier, _reliable_depth_target, _rental_pick_blocked, _return_packages, _score, _score_range, _signal_role_risk, _target_offer_packages, _team_diagnosis, _usage_role_risk, _waiver_alternative_penalty, diversify_recommendations, generate_multi_step_paths, generate_recommendations, generate_sell_offers, generate_target_offers, generate_trade_ladders, timed_generate_recommendations
@@ -41,6 +41,27 @@ class TradeEngineRegressionTests(unittest.TestCase):
 
     def test_package_value_preserves_provider_market_values(self) -> None:
         self.assertEqual(package_value([self.a["rb"], self.a["wr"]]), self.a["rb"].value + self.a["wr"].value)
+
+    def test_projection_downside_reoptimizes_the_lineup_with_a_recent_scoring_cap(self) -> None:
+        target = self.b["wr"]
+        league = replace(
+            self.league, current_week=5,
+            weekly_player_stats={
+                week: {target.id: {"rec_yd": yards}}
+                for week, yards in enumerate((200, 30, 40, 50, 300), 1)
+                if week < 5
+            },
+        )
+        given = [self.a["wr"]]
+        base = lineup_impact(self.team_a, given, [target], league)
+        downside, caps = trade_projection_downside(self.team_a, given, [target], league)
+
+        self.assertEqual(caps, ((target.name, 4.0),))
+        self.assertGreater(base.playoff_points_gained, 0)
+        self.assertIsNotNone(downside)
+        self.assertLess(downside.playoff_points_gained, 0)
+        self.assertEqual(league.weekly_points[target.id], 17)
+        self.assertEqual(trade_projection_downside(self.team_a, given, [], league), (None, ()))
 
     def test_cross_position_upgrade_and_downgrade_is_roster_rebalance(self) -> None:
         sends = (replace(self.a["rb"], value=65), replace(self.a["wr"], value=30))
@@ -797,7 +818,7 @@ class TradeEngineRegressionTests(unittest.TestCase):
         pressured_contexts = {
             **contexts,
             self.team_b.team_id: replace(
-                contexts[self.team_b.team_id], playoff_probability=45, window="Competing",
+                contexts[self.team_b.team_id], playoff_probability=3, window="Competing",
             ),
         }
         secure_contexts = {
@@ -830,6 +851,23 @@ class TradeEngineRegressionTests(unittest.TestCase):
             ),
             "Partner must-win timeline",
         )
+
+    def test_dynasty_partner_fit_prices_unreplaced_young_starter(self) -> None:
+        starter = self.b["wr"]
+        backup = Player("b-wr-backup", "B WR Backup", "WR", "B", 23, 4)
+        partner = replace(self.team_b, players=(*self.team_b.players, backup))
+        league = replace(
+            self.league, rosters=(self.team_a, partner),
+            weekly_points={**self.league.weekly_points, backup.id: 5},
+        )
+        unfilled = evaluate_trade(
+            self.team_a, partner, [self.a["rb"]], [starter, backup], league, model_outcomes=False,
+        )
+        covered = evaluate_trade(
+            self.team_a, partner, [self.a["rb"]], [starter], league, model_outcomes=False,
+        )
+        self.assertIn(starter.name, unfilled.partner_replacement_reason)
+        self.assertIsNone(covered.partner_replacement_reason)
 
     def test_must_win_partner_gate_rejects_material_lineup_loss(self) -> None:
         result = evaluate_trade(

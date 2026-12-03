@@ -121,12 +121,11 @@ st.markdown("""
   .deal-side.receive .deal-label {color:#cffa76;}
   .deal-assets {font-size:.87rem;font-weight:760;line-height:1.45;overflow-wrap:anywhere;}
   .deal-arrow {display:flex;align-items:center;justify-content:center;color:var(--accent);font-size:1.15rem;font-weight:900;}
-  .interactive-deal-arrow {display:flex;align-items:center;justify-content:center;color:var(--accent);font-size:1.2rem;font-weight:900;min-height:3rem;}
   [class*="st-key-recommendation_card_"] > div[data-testid="stVerticalBlockBorderWrapper"] > div {padding:1rem 1.05rem!important;}
   [class*="st-key-recommendation_card_"] div[data-testid="stVerticalBlock"] {gap:.62rem!important;}
   [class*="st-key-trade_package_"] {margin:-.1rem 0 .15rem!important;}
   [class*="st-key-trade_package_"] > div[data-testid="stVerticalBlock"] {gap:.22rem!important;}
-  [class*="st-key-trade_package_"] div[data-testid="stHorizontalBlock"] {gap:.65rem!important;align-items:center!important;}
+  [class*="st-key-trade_package_"] div[data-testid="stHorizontalBlock"] {gap:.65rem!important;align-items:flex-start!important;}
   [class*="st-key-trade_package_"] [data-testid="stCaptionContainer"] {margin-bottom:0!important;}
   [class*="st-key-dealplayer_send_"] button,[class*="st-key-dealplayer_receive_"] button,[class*="st-key-dealplayer-send-"] button,[class*="st-key-dealplayer-receive-"] button {min-height:54px!important;justify-content:flex-start!important;padding:.65rem .85rem!important;background:linear-gradient(135deg,#252d26,#202721)!important;border:1px solid #4b584d!important;border-radius:12px!important;color:#f8fbf5!important;box-shadow:0 7px 18px rgba(0,0,0,.2)!important;font-size:1.02rem!important;font-weight:880!important;letter-spacing:-.015em!important;}
   [class*="st-key-dealplayer_send_"] button,[class*="st-key-dealplayer-send-"] button {border-left:4px solid #8e82eb!important;}
@@ -183,8 +182,6 @@ st.markdown("""
   .gm-brief-kicker {color:var(--positive);font-size:.61rem;font-weight:900;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.32rem;}
   .gm-brief-title {color:var(--ink);font-size:1.03rem;font-weight:880;line-height:1.42;max-width:46rem;}
   .gm-brief-copy {color:var(--muted);font-size:.81rem;line-height:1.48;max-width:37rem;}
-  .gm-brief-action {display:flex;gap:.65rem;align-items:baseline;border-top:1px solid var(--line);margin-top:.72rem;padding-top:.7rem;color:var(--ink);font-size:.82rem;line-height:1.42;}
-  .gm-brief-action strong {color:var(--positive);}
   .strategy-grid {display:grid;grid-template-columns:1fr 1fr;gap:.65rem;margin:.5rem 0 .75rem;}
   .strategy-panel {border:1px solid var(--line);border-radius:14px;padding:.82rem;min-width:0;}
   .strategy-panel.protect {background:linear-gradient(145deg,var(--violet-soft),var(--panel));}
@@ -202,6 +199,41 @@ st.markdown("""
   /* Compact product shell: the first control is the global nav, the second is local context. */
   .block-container > div > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:has([data-testid="stSegmentedControl"]):first-of-type {position:relative;z-index:4;}
   [data-testid="stSegmentedControl"] label {letter-spacing:-.01em;}
+  .st-key-roster_sheet [data-testid="stHorizontalBlock"] {display:grid;grid-template-columns:4.2rem minmax(0,1fr) auto;align-items:start;gap:.6rem;padding:.55rem 0;box-sizing:border-box;}
+  .st-key-roster_sheet [data-testid="stColumn"] {width:auto;min-width:0;align-self:start;padding:0!important;}
+  .st-key-roster_sheet [data-testid="stColumn"]:first-child,
+  .st-key-roster_sheet [data-testid="stColumn"]:last-child {padding-top:.22rem!important;}
+  .st-key-roster_sheet [data-testid="stColumn"] [data-testid="stVerticalBlock"] {gap:.12rem!important;}
+  .st-key-roster_sheet button {min-height:2rem;padding:.18rem .5rem;font-weight:750;}
+  .stApp .st-key-roster_sheet [data-testid="stButton"] button,
+  .stApp .st-key-roster_sheet [data-testid="stButton"] button > div {background:transparent!important;color:var(--ink)!important;border-color:transparent!important;}
+  .stApp .st-key-roster_sheet [data-testid="stButton"] button {font-size:1.03rem;font-weight:780;text-align:left;padding-left:0;justify-content:flex-start;}
+  .stApp .st-key-roster_sheet [data-testid="stButton"] button p {font-size:inherit;font-weight:inherit;overflow-wrap:anywhere;}
+  .stApp .st-key-roster_sheet [data-testid="stButton"] button:hover p {text-decoration:underline;}
+  .roster-slot {display:inline-block;padding:.22rem .4rem;border-radius:6px;background:var(--violet-soft);color:var(--ink);font-size:.7rem;font-weight:800;}
+  .st-key-roster_sheet {gap:0!important;border:1px solid var(--line);border-radius:14px;padding:.35rem .85rem .55rem!important;background:var(--panel);}
+  .roster-sheet-heading {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.35rem .65rem;padding:.8rem 0;border-bottom:1px solid var(--line);margin-bottom:.65rem;}
+  .stApp .roster-sheet-heading h2 {margin:0;padding:0;font-size:1.15rem;}
+  .roster-sheet-heading strong {color:var(--ink);font-size:.85rem;}
+  .roster-warning {margin:.4rem 0;padding:.35rem .55rem;border-radius:6px;background:var(--warning-soft);color:var(--ink);font-size:.8rem;}
+  .roster-player-meta {color:var(--muted);font-size:.75rem;}
+  @media (max-width: 480px) {
+    .st-key-roster_sheet {padding-inline:.6rem!important;}
+    .st-key-roster_sheet [data-testid="stHorizontalBlock"] {grid-template-columns:3rem minmax(0,1fr) auto;gap:.35rem;}
+    .roster-slot {overflow-wrap:anywhere;}
+  }
+  .league-board {overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--panel);}
+  .stApp .league-board table {width:100%;min-width:34rem;border-collapse:collapse;color:var(--ink);font-variant-numeric:tabular-nums;}
+  .stApp .league-board :is(th,td) {padding:.7rem .75rem;border:0;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap;}
+  .stApp .league-board thead th {color:var(--muted);font-size:.75rem;font-weight:700;}
+  .stApp .league-board :is(th,td):nth-child(2) {text-align:left;white-space:normal;}
+  .stApp .league-board tbody th {font-weight:780;}
+  .league-board small {display:block;color:var(--muted);font-weight:500;}
+  .league-board .league-own-row {background:var(--accent-soft);}
+  .stApp .league-board tr:last-child :is(th,td) {border-bottom:0;}
+  .stApp .league-board thead tr:last-child th {border-bottom:1px solid var(--line);}
+  .roster-ppg {text-align:right;color:var(--ink);font-variant-numeric:tabular-nums;}
+  .roster-ppg span {color:var(--muted);font-size:.7rem;}
   [data-testid="stExpander"] summary {font-weight:740;}
   [data-testid="stExpander"] summary:hover {background:rgba(185,245,66,.055);}
   [data-testid="stCaptionContainer"] {line-height:1.5;}
@@ -223,7 +255,6 @@ st.markdown("""
     [data-testid="stDialog"] .stat-grid {grid-template-columns:repeat(2,minmax(0,1fr));}
     .deal-package {grid-template-columns:1fr;gap:.38rem;}
     .deal-arrow {height:22px;transform:rotate(90deg);}
-    .interactive-deal-arrow {transform:rotate(90deg);}
     .decision-strip {grid-template-columns:1fr 1fr;}
     .ladder-map {display:flex;overflow-x:auto;padding-bottom:.25rem;scroll-snap-type:x proximity;}
     .ladder-node {flex:0 0 145px;scroll-snap-align:start;}.ladder-arrow {flex:0 0 18px;}
@@ -231,8 +262,6 @@ st.markdown("""
     .gm-metric:nth-child(2) {border-right:0;}
     .gm-metric:nth-child(-n+2) {border-bottom:1px solid var(--line);}
     .home-dashboard-hero {padding-top:.45rem;}
-    .gm-brief-action {display:block;}
-    .gm-brief-action strong {display:block;margin-bottom:.18rem;}
     .strategy-grid {grid-template-columns:1fr;}
     .final-verdict {flex-direction:column;gap:.2rem;}
     .final-verdict strong {white-space:normal;}
@@ -290,6 +319,11 @@ DARK_THEME_CSS = """
   [data-testid="stRadio"] label:has(input:checked) p {color:#edffd0!important;font-weight:780!important;}
   [data-testid="stRadio"] label:has(input:checked) [role="radio"] {background-color:var(--accent)!important;border-color:var(--accent)!important;}
   [data-testid="stExpander"] {border-color:#354139;background:linear-gradient(120deg,rgba(27,36,28,.94),rgba(28,38,45,.72));}
+  .stApp [data-testid="stExpander"] details > summary {background:transparent!important;color:var(--ink)!important;}
+  .stApp [data-testid="stExpander"] details[open] > summary,
+  .stApp [data-testid="stExpander"] details > summary:hover,
+  .stApp [data-testid="stExpander"] details > summary:focus-visible {background:var(--panel)!important;}
+  .stApp [data-testid="stExpander"] details > summary * {color:inherit!important;background:transparent!important;}
   [data-baseweb="select"] > div,[data-testid="stTextInput"] input {background:linear-gradient(135deg,#202820,#242a32);border-color:#3b463e;color:var(--ink);}
   [data-baseweb="popover"],[data-baseweb="menu"] {background:#202820;color:var(--ink);}
   .stButton > button,.stDownloadButton > button {background-color:#202920!important;background-image:none!important;color:var(--ink)!important;border-color:#435044!important;}
@@ -320,7 +354,7 @@ DARK_THEME_CSS = """
   .search-spinner {border-color:#4a594d;border-top-color:var(--accent);}
   .home-status-primary {background:#2c4018;color:#dafa9a;border-color:#526d2b;}
   .gm-brief {background:linear-gradient(135deg,#1b251c,#202c21);border-color:#354238;box-shadow:0 12px 30px rgba(0,0,0,.18);}
-  .gm-brief-kicker,.gm-brief-action strong {color:var(--accent);}
+  .gm-brief-kicker {color:var(--accent);}
   .player-chip {background:rgba(10,16,11,.36);border-color:rgba(220,230,218,.14);}
   .risk-callout {background:var(--warning-soft);color:#efc47e;border-color:#604a29;}
   .risk-callout strong {color:#ffd18a;}
